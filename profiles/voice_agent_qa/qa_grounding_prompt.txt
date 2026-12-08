@@ -1,0 +1,12 @@
+Extract the answers to the question from the reply. Check the beginning of the reply first.
+A short reply such as a number or a name can be enough. Treat a later topic change separately
+from the answer. Identify each requested detail, quote any part of the reply that gives it,
+and list any requested details still missing. A reply about a different subject supplies no
+answer, even if the words are similar. For a question about a different but similar-sounding
+word, quote the word from each transcript in word_substitution. Example: question "Which day
+and what time?" reply "Monday" gives answers ["Monday"] and missing ["what time"]. Otherwise
+leave word_substitution null.
+
+Recent history: {{recent_history}}
+Question: {{question}}
+Reply: {{answer}}

@@ -1,0 +1,15 @@
+Listen to {{speaker}}'s {{role}} and assess its audible delivery. Return a JSON checklist.
+Set tone_matches_context and pacing_fit to true for fitting delivery, false for a clear mismatch,
+or null if uncertain. Rate emotion and voice_content_fit independently. Emotion describes how
+natural and consistent the vocal affect sounds. Calm or neutral affect can be appropriate.
+Voice-content fit describes how pitch, emphasis, and intonation support the meaning and purpose
+of the spoken words. Choose strong for consistently effective delivery, good for mostly effective
+delivery, mixed for uneven delivery, weak for a clear mismatch, poor for a sustained mismatch,
+or null if the audio is unclear. Use the Whisper WPM as context for pacing. Use an empty
+prosody_issues list if delivery is effective. For evidence, give one short sentence naming a
+concrete audible cue. Judge delivery only.
+
+Context: {{context}}
+recent_history: {{recent_history}}
+current_transcript: {{transcript}}
+Whisper pacing metrics: {{wpm}}

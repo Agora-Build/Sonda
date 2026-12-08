@@ -1,0 +1,44 @@
+id = "voice_agent_qa"
+version = "1.0.0"
+description = "Evaluate a voice agent's answers with the question channel as context."
+thresholds_provisional = true
+
+[channels]
+mode = "separate"
+left = "question"
+right = "answer"
+target = "answer"
+
+[segmentation]
+mode = "question_answer"
+merge_gap_sec = 0.8
+backchannel_max_sec = 1.5
+backchannel_acknowledgments = ["", "ah", "aha", "got it", "hmm", "i see", "mm", "mm hmm", "mhm", "oh", "ok", "okay", "right", "uh", "uh huh", "uhuh", "um", "yep", "yeah", "yeah yeah"]
+
+[layers]
+integrity = true
+acoustics = true
+fluency = true
+judge = true
+
+[scoring]
+integrity_weight = 0.2
+acoustics_weight = 0.5
+fluency_weight = 0.3
+mean_weight = 0.65
+defect_cap = 60.0
+
+[signal]
+minimum_bandwidth_hz = 3400.0
+
+[judge]
+qa_relevance = true
+history_turns = 3
+
+[verdict]
+pass_min = 85.0
+review_min = 60.0
+signal_defect = "fail"
+unanswered_question = "review"
+comprehension_issue = "review"
+review_on_findings = true

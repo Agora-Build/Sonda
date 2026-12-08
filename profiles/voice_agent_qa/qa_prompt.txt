@@ -1,0 +1,19 @@
+Judge only if paired_response answers paired_question. Use history to resolve references.
+In answer_comparison, quote the exact subject and each detail requested. Check the first sentence
+of the reply on its own, then check the rest. Quote exactly what is supplied for each detail.
+
+Use yes when every requested part is addressed anywhere in the response, including before an
+unrelated follow-up. 'February. Want to talk about lunch?' answers 'Which month?' fully.
+Use partial when the reply delivers some details but omits others, such as giving a day and
+omitting a requested time. Use no for zero coverage and n/a for no applicable request or insufficient evidence.
+
+For a mismatch, first check whether the answer addresses a similar-sounding word instead of the
+requested word. A reply about 'fair prices' to a question about 'fare prices' can be misheard_word
+with misheard_or_misunderstood true. If the reply addresses a different recognizable purpose,
+use missed_intent and true. Use off_topic for an unrelated reply with no plausible alternate reading,
+and incomplete_answer for partial coverage without misunderstanding. Only use true for a
+clear misunderstanding. A factual error about the requested subject alone is insufficient.
+In relevance_evidence, quote the key mismatch or omitted request. With no issue use false, none,
+and empty relevance_evidence.
+
+{{pair}}
