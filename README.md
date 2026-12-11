@@ -62,6 +62,21 @@ Each CLI flag takes precedence over its environment variable. Use `--judge-url=`
 
 The launcher binds to `127.0.0.1:8765` and stores jobs under `.sonda`. Set `SONDA_BIND` and `SONDA_DATA` for an isolated instance.
 
+### Docker Images
+
+GitHub Actions publishes Linux amd64 images to `ghcr.io/agora-build/sonda`. Pushes to `main` update `latest` (CPU) and `latest-cuda` (CUDA 12.8, RTX 3090). Pushing a version tag such as `v3.1.0` publishes `v3.1.0` and `v3.1.0-cuda`. Both builds also publish tags keyed by the full commit SHA. Authenticate Docker to GHCR with a GitHub account that can read the package.
+
+Mount the model bundle read-only at `/models`. For the UTMOS batch route, the bundle only needs `utmos.pt`. Use a volume at `/data` for the job database.
+
+```sh
+docker run --rm -p 127.0.0.1:8765:8765 \
+  --mount type=bind,source="$PWD/.cache/rust-models",target=/models,readonly \
+  --mount type=volume,source=sonda-data,target=/data \
+  ghcr.io/agora-build/sonda:latest
+```
+
+On the GPU host, install NVIDIA Container Toolkit, use `latest-cuda`, and add `--gpus all --pid=host`. The host PID namespace lets Sonda compare its own PID to the process IDs returned by `nvidia-smi` before taking the GPU. To share the coordinator's lock, mount its lock file and point `SONDA_GPU_LOCK` at that path in the container. For an external judge, pass the `SONDA_JUDGE_*` environment variables to Docker.
+
 ### Upgrade From Schema 3.2
 
 Replace `SONDA_OMNI_URL`, `SONDA_OMNI_API_KEY`, and `SONDA_OMNI_MODEL` with `SONDA_JUDGE_URL`, `SONDA_JUDGE_API_KEY`, and `SONDA_JUDGE_MODEL`, respectively. Remove `SONDA_OMNI_START_MODE` and manage vLLM through your coordinator or a separate service. Supply a judge URL explicitly to enable Layer 4 for profiles that request it.
@@ -101,6 +116,8 @@ curl -fsS http://127.0.0.1:8765/v1/evaluations/JOB_ID
 ```
 
 The upload returns HTTP 202 and a job ID. An upload over 300 seconds returns a terminal `rejected` job with code `duration_exceeded`. All timestamps use the source clock.
+
+Vox can submit one recording with aeval's agent channel, speech spans, and turn IDs to the [batch UTMOS endpoint](API.md#batch-utmos-for-vox). Sonda returns scores keyed by turn ID in the upload response.
 
 ### Turn scores
 

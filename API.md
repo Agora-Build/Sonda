@@ -143,6 +143,22 @@ The per-turn Q&A checklist uses a separate Qwen request to compare paired transc
 
 The relevance scores for `yes`, `partial`, and `no` are 100, 50, and 0. `misheard_or_misunderstood: true` caps the relevance score at 50. `n/a` and unavailable evaluations yield `null`. The overall relevance score averages the scored exchanges. Inspect findings with `layer == "qa_relevance"` for timestamped comprehension issues. A turn flagged for misunderstanding or a `no` answer raises the recording verdict to at least `review`.
 
+## Batch UTMOS for Vox
+
+`POST /v1/acoustics/utmos/batch` returns a result in the HTTP response. Send one recording in the multipart `file` field and a JSON object in the `manifest` field. Vox can keep its own queue and retry policy.
+
+```sh
+curl -fsS http://127.0.0.1:8765/v1/acoustics/utmos/batch \
+  -F 'file=@recording_1_20261208_035057_888807.wav' \
+  -F 'manifest={"agent_channel":1,"turns":[{"turn_id":"turn-1","speech_spans":[{"start_s":21.026,"end_s":25.758}]}]}'
+```
+
+`agent_channel` is the zero-based channel index in the original recording. Provide each aeval turn ID as a JSON string or signed 64-bit integer. Response keys are strings. Spans are seconds from the start of the recording, with an inclusive start and exclusive end. Sonda scores the supplied spans on the agent channel and merges touching or overlapping spans within each turn. Use an empty `speech_spans` array when a turn has no agent speech.
+
+The response includes `schema_version`, `model`, `device`, `duration_s`, and `agent_channel`. The `turns` object maps each ID to `status`, raw `utmos`, `mean`, `p10`, `naturalness_score` on a 0–100 scale, and `window_count`. The UTMOS aggregate combines 65% mean and 35% P10 across that turn's windows. Turns with status `no_speech` have null scores. The endpoint runs UTMOS only, using the supplied spans in place of turn detection, ASR, and the full evaluation pipeline.
+
+The recording uses the same 300-second and 256 MiB limits as full evaluations. The manifest is limited to 256 KiB and 512 acoustic windows. Invalid inputs return HTTP 422, oversized inputs return 413, and a busy batch slot returns 503 for the caller to retry.
+
 ## Judge Startup
 
 Judge configuration applies to the whole API process. Supply a URL at startup when an external Qwen-Omni endpoint is ready.

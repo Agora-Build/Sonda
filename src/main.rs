@@ -1,3 +1,4 @@
+mod acoustic_batch;
 mod audio;
 mod evaluation;
 mod judge;
@@ -27,7 +28,7 @@ use fs2::FileExt;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
 use crate::{
     audio::{MAX_UPLOAD, TooLong},
@@ -210,6 +211,7 @@ fn evaluate_job(
 struct AppState {
     jobs: Arc<Jobs>,
     profiles: Arc<Profiles>,
+    acoustic_batch_slot: Arc<Semaphore>,
 }
 
 #[derive(Deserialize)]
@@ -237,8 +239,105 @@ impl ApiError {
     }
 }
 
+async fn receive_audio(
+    mut field: axum::extract::multipart::Field<'_>,
+    directory: &Path,
+) -> Result<tempfile::NamedTempFile, ApiError> {
+    if field.file_name().is_none() {
+        return Err(ApiError::bad("The file field must be a file upload."));
+    }
+    let named = tempfile::NamedTempFile::new_in(directory).map_err(ApiError::internal)?;
+    let mut output = tokio::fs::File::from_std(named.reopen().map_err(ApiError::internal)?);
+    let mut size = 0;
+    while let Some(chunk) = field
+        .chunk()
+        .await
+        .map_err(|error| ApiError(error.status(), error.body_text()))?
+    {
+        size += chunk.len();
+        if size > MAX_UPLOAD {
+            return Err(ApiError(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "The upload exceeds 256 MiB.".into(),
+            ));
+        }
+        output.write_all(&chunk).await.map_err(ApiError::internal)?;
+    }
+    if size == 0 {
+        return Err(ApiError::bad("The upload is empty."));
+    }
+    output.sync_all().await.map_err(ApiError::internal)?;
+    Ok(named)
+}
+
+async fn score_utmos_batch(
+    State(AppState {
+        jobs,
+        acoustic_batch_slot,
+        ..
+    }): State<AppState>,
+    mut input: Multipart,
+) -> Result<Json<acoustic_batch::BatchReport>, ApiError> {
+    let mut audio = None;
+    let mut manifest = None;
+    while let Some(mut field) = input
+        .next_field()
+        .await
+        .map_err(|error| ApiError(error.status(), error.body_text()))?
+    {
+        match field.name() {
+            Some("file") if audio.is_none() => {
+                audio = Some(receive_audio(field, &jobs.directory).await?);
+            }
+            Some("manifest") if manifest.is_none() => {
+                let mut bytes = Vec::new();
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|error| ApiError(error.status(), error.body_text()))?
+                {
+                    if bytes.len() + chunk.len() > acoustic_batch::MAX_MANIFEST_BYTES {
+                        return Err(ApiError(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "The manifest exceeds 256 KiB.".into(),
+                        ));
+                    }
+                    bytes.extend(chunk);
+                }
+                manifest = Some(
+                    serde_json::from_slice::<acoustic_batch::Manifest>(&bytes)
+                        .map_err(|error| ApiError::bad(format!("Invalid manifest: {error}")))?,
+                );
+            }
+            _ => return Err(ApiError::bad("Send exactly one file and one manifest.")),
+        }
+    }
+    let audio = audio.ok_or_else(|| ApiError::bad("The file field is required."))?;
+    let manifest = manifest.ok_or_else(|| ApiError::bad("The manifest field is required."))?;
+    let slot = acoustic_batch_slot.try_acquire_owned().map_err(|_| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "A UTMOS batch is already running. Retry the batch.".into(),
+        )
+    })?;
+    let report = tokio::task::spawn_blocking(move || {
+        // Keep the upload and slot alive until inference finishes, including on disconnect.
+        let _slot = slot;
+        let decoded =
+            audio::decode(audio.path()).map_err(|error| ApiError::bad(error.to_string()))?;
+        let channel = manifest.agent_channel;
+        let windows = manifest
+            .into_windows(&decoded)
+            .map_err(|error| ApiError::bad(error.to_string()))?;
+        acoustic_batch::score(decoded, channel, windows).map_err(ApiError::internal)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    Ok(Json(report))
+}
+
 async fn upload(
-    State(AppState { jobs, profiles }): State<AppState>,
+    State(AppState { jobs, profiles, .. }): State<AppState>,
     Query(query): Query<UploadQuery>,
     mut input: Multipart,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -263,32 +362,7 @@ async fn upload(
             if audio.is_some() {
                 return Err(ApiError::bad("Send one file per evaluation."));
             }
-            if field.file_name().is_none() {
-                return Err(ApiError::bad("The file field must be a file upload."));
-            }
-            let named =
-                tempfile::NamedTempFile::new_in(&jobs.directory).map_err(ApiError::internal)?;
-            let mut output = tokio::fs::File::from_std(named.reopen().map_err(ApiError::internal)?);
-            let mut size = 0;
-            while let Some(chunk) = field
-                .chunk()
-                .await
-                .map_err(|error| ApiError(error.status(), error.body_text()))?
-            {
-                size += chunk.len();
-                if size > MAX_UPLOAD {
-                    return Err(ApiError(
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        "The upload exceeds 256 MiB.".into(),
-                    ));
-                }
-                output.write_all(&chunk).await.map_err(ApiError::internal)?;
-            }
-            if size == 0 {
-                return Err(ApiError::bad("The upload is empty."));
-            }
-            output.sync_all().await.map_err(ApiError::internal)?;
-            audio = Some(named);
+            audio = Some(receive_audio(field, &jobs.directory).await?);
         } else if matches!(
             name.as_str(),
             "profile" | "channel_mode" | "language" | "context"
@@ -436,6 +510,7 @@ async fn main() -> Result<()> {
                 Json(json!({"profiles": state.profiles.list().collect::<Vec<_>>()}))
             }),
         )
+        .route("/v1/acoustics/utmos/batch", post(score_utmos_batch))
         .route("/v1/evaluations", post(upload))
         .route("/v1/evaluations/{id}", get(result))
         .route("/docs", get(docs))
@@ -449,7 +524,11 @@ async fn main() -> Result<()> {
             }),
         )
         .layer(DefaultBodyLimit::max(MAX_UPLOAD + 1024 * 1024))
-        .with_state(AppState { jobs, profiles });
+        .with_state(AppState {
+            jobs,
+            profiles,
+            acoustic_batch_slot: Arc::new(Semaphore::new(1)),
+        });
     eprintln!("Sonda listening on http://{address}");
     axum::serve(listener, router).await?;
     Ok(())

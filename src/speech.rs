@@ -59,6 +59,35 @@ pub fn lease_gpu() -> std::result::Result<File, &'static str> {
 }
 
 pub type Span = (f64, f64);
+pub const UTMOS_MODEL: &str = "UTMOS22 Strong";
+
+#[derive(Serialize)]
+pub struct EstimateSummary {
+    pub mean: f64,
+    pub p10: f64,
+}
+
+pub fn estimate_summary(samples: &mut [f64]) -> EstimateSummary {
+    samples.sort_by(f64::total_cmp);
+    let index = 0.1 * (samples.len() - 1) as f64;
+    let low = samples[index.floor() as usize];
+    let high = samples[index.ceil() as usize];
+    EstimateSummary {
+        mean: round(samples.iter().sum::<f64>() / samples.len() as f64, 4),
+        p10: round(low + index.fract() * (high - low), 4),
+    }
+}
+
+fn acoustic_input(cut: &[f32]) -> Tensor {
+    // Very short speech can be shorter than the feature extractor.
+    if cut.len() < 2048 {
+        let mut padded = vec![0.; 2048];
+        padded[..cut.len()].copy_from_slice(cut);
+        Tensor::from_slice(&padded).unsqueeze(0)
+    } else {
+        Tensor::from_slice(cut).unsqueeze(0)
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Word {
@@ -267,51 +296,59 @@ impl Models {
         Ok((words, detected))
     }
 
+    fn utmos_device(&self) -> Device {
+        if self.utmos_gpu {
+            Device::Cuda(0)
+        } else {
+            Device::Cpu
+        }
+    }
+
+    fn load_utmos(&mut self) -> Result<()> {
+        if self.utmos.is_none() {
+            self.utmos = Some(CModule::load_on_device(
+                self.folder.join("utmos.pt"),
+                self.utmos_device(),
+            )?);
+        }
+        Ok(())
+    }
+
+    pub fn utmos(&mut self, waveform: &[f32], windows: &[Span]) -> Result<Vec<f64>> {
+        self.load_utmos()?;
+        let model = self.utmos.as_ref().unwrap();
+        let device = self.utmos_device();
+        let _guard = tch::no_grad_guard();
+        windows
+            .iter()
+            .map(|&(start, end)| {
+                let input = acoustic_input(waveform_slice(waveform, start, end));
+                estimate_utmos(model, device, &input)
+            })
+            .collect()
+    }
+
     pub fn acoustics(
         &mut self,
         waveform: &[f32],
         windows: &[Span],
         mean_weight: f64,
     ) -> Result<(Value, Vec<Finding>)> {
-        let device = if self.utmos_gpu {
-            Device::Cuda(0)
-        } else {
-            Device::Cpu
-        };
         if self.squim.is_none() {
             self.squim = Some(CModule::load_on_device(
                 self.folder.join("squim.pt"),
                 Device::Cpu,
             )?);
         }
-        if self.utmos.is_none() {
-            self.utmos = Some(CModule::load_on_device(
-                self.folder.join("utmos.pt"),
-                device,
-            )?);
-        }
+        self.load_utmos()?;
+        let utmos_model = self.utmos.as_ref().unwrap();
+        let device = self.utmos_device();
+        let squim_model = self.squim.as_ref().unwrap();
         let _guard = tch::no_grad_guard();
         let mut rows = Vec::new();
         for &(start, end) in windows {
-            let cut = waveform_slice(waveform, start, end);
-            // Very short recognized speech can be shorter than the feature extractor.
-            let pad;
-            let input = if cut.len() < 2048 {
-                pad = cut
-                    .iter()
-                    .copied()
-                    .chain(std::iter::repeat_n(0., 2048 - cut.len()))
-                    .collect::<Vec<_>>();
-                &pad
-            } else {
-                cut
-            };
-            let clip = Tensor::from_slice(input).unsqueeze(0);
-            let estimates = self
-                .squim
-                .as_ref()
-                .unwrap()
-                .forward_is(&[IValue::Tensor(clip.shallow_clone())])?;
+            let clip = acoustic_input(waveform_slice(waveform, start, end));
+            let estimates = squim_model.forward_is(&[IValue::Tensor(clip.shallow_clone())])?;
             let estimates = match estimates {
                 IValue::TensorList(tensors) => tensors,
                 IValue::GenericList(values) | IValue::Tuple(values) => values
@@ -324,15 +361,9 @@ impl Models {
             let stoi = estimates[0].reshape([]).double_value(&[]);
             let pesq = estimates[1].reshape([]).double_value(&[]);
             let sdr = estimates[2].reshape([]).double_value(&[]);
-            let utmos = self
-                .utmos
-                .as_ref()
-                .unwrap()
-                .forward_ts(&[clip.to_device(device)])?
-                .reshape([])
-                .double_value(&[]);
+            let utmos = estimate_utmos(utmos_model, device, &clip)?;
             ensure!(
-                [stoi, pesq, sdr, utmos].into_iter().all(f64::is_finite),
+                [stoi, pesq, sdr].into_iter().all(f64::is_finite),
                 "Non-finite acoustic estimate"
             );
             let squim = (normalized(stoi, 0.45, 0.98)
@@ -356,14 +387,7 @@ impl Models {
                 .iter()
                 .map(|row| row[key].as_f64().unwrap())
                 .collect::<Vec<_>>();
-            x.sort_by(f64::total_cmp);
-            let i = 0.1 * (x.len() - 1) as f64;
-            let p10 =
-                x[i.floor() as usize] + i.fract() * (x[i.ceil() as usize] - x[i.floor() as usize]);
-            (
-                key,
-                json!({"mean":round(x.iter().sum::<f64>()/x.len() as f64,4),"p10":round(p10,4)}),
-            )
+            (key, json!(estimate_summary(&mut x)))
         })
         .collect::<Value>();
         let mut worst = rows
@@ -387,10 +411,19 @@ impl Models {
         );
         Ok((
             json!({"status":"ok","score":score,"measurements":{"window_count":rows.len(),
-            "summary":summary,"windows":rows,"models":["torchaudio SQUIM_OBJECTIVE","UTMOS22 Strong"]}}),
+            "summary":summary,"windows":rows,"models":["torchaudio SQUIM_OBJECTIVE",UTMOS_MODEL]}}),
             findings,
         ))
     }
+}
+
+fn estimate_utmos(model: &CModule, device: Device, input: &Tensor) -> Result<f64> {
+    let score = model
+        .forward_ts(&[input.to_device(device)])?
+        .reshape([])
+        .double_value(&[]);
+    ensure!(score.is_finite(), "Non-finite UTMOS estimate");
+    Ok(score)
 }
 
 pub fn waveform_slice(waveform: &[f32], start: f64, end: f64) -> &[f32] {

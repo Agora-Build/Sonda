@@ -185,6 +185,61 @@
           }
         }
       }
+    },
+    "/v1/acoustics/utmos/batch": {
+      "post": {
+        "summary": "Score supplied agent speech spans with UTMOS",
+        "operationId": "score_utmos_batch",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "file",
+                  "manifest"
+                ],
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "contentMediaType": "application/octet-stream"
+                  },
+                  "manifest": {
+                    "type": "string",
+                    "contentMediaType": "application/json",
+                    "contentSchema": {
+                      "$ref": "#/components/schemas/UtmosBatchManifest"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Batch scores keyed by turn ID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UtmosBatchReport"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Upload or manifest exceeds the byte limit"
+          },
+          "422": {
+            "description": "Invalid recording, channel, turn ID, or span"
+          },
+          "503": {
+            "description": "Another batch request is running"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -292,6 +347,153 @@
           "type"
         ],
         "title": "ValidationError"
+      },
+      "SpeechSpan": {
+        "type": "object",
+        "required": [
+          "start_s",
+          "end_s"
+        ],
+        "properties": {
+          "start_s": {
+            "type": "number",
+            "minimum": 0
+          },
+          "end_s": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "UtmosBatchManifest": {
+        "type": "object",
+        "required": [
+          "agent_channel",
+          "turns"
+        ],
+        "properties": {
+          "agent_channel": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based source channel"
+          },
+          "turns": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "turn_id",
+                "speech_spans"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "turn_id": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  ]
+                },
+                "speech_spans": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SpeechSpan"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "UtmosBatchReport": {
+        "type": "object",
+        "required": [
+          "schema_version",
+          "model",
+          "device",
+          "duration_s",
+          "agent_channel",
+          "turns"
+        ],
+        "properties": {
+          "schema_version": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "model": {
+            "type": "string"
+          },
+          "device": {
+            "enum": [
+              "cuda",
+              "cpu",
+              null
+            ]
+          },
+          "duration_s": {
+            "type": "number"
+          },
+          "agent_channel": {
+            "type": "integer"
+          },
+          "turns": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": [
+                "status",
+                "utmos",
+                "mean",
+                "p10",
+                "naturalness_score",
+                "window_count"
+              ],
+              "properties": {
+                "status": {
+                  "enum": [
+                    "ok",
+                    "no_speech"
+                  ]
+                },
+                "utmos": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "mean": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "p10": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "naturalness_score": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "window_count": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          }
+        }
       }
     }
   }
