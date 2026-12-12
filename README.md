@@ -138,3 +138,7 @@ python benchmark.py /path/to/recording.wav \
 ```
 
 For an external judge on the same machine, add `--judge-pid "$judge_pid"` to sample its process memory. Add `--require-all-layers` when testing the external-judge configuration. The command exits unsuccessfully if any layer reports a status other than `ok`, including `skipped`.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
